@@ -17,6 +17,8 @@ import time
 from datetime import datetime
 import json
 import queue
+import re
+import io
 
 # ── Try to import tkinterdnd2 (real DnD from Explorer) ──────────────────────
 # Auto-install if missing so user doesn't need to do anything manually.
@@ -55,6 +57,103 @@ except ImportError:
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp",
               ".tif", ".tiff", ".ico"}
 PREVIEW_WIDTH = 300   # px, width of the preview panel
+
+# Video files get a still-frame thumbnail (extracted with ffmpeg)
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".wmv",
+              ".flv", ".mpg", ".mpeg", ".ts", ".m2ts", ".3gp", ".ogv"}
+PREVIEWABLE_EXTS = IMAGE_EXTS | VIDEO_EXTS
+
+# Animated GIF preview limits (keeps memory / load time sane)
+GIF_MAX_FRAMES = 150
+GIF_MAX_SECONDS = 12.0
+
+# ── ffmpeg lookup (system ffmpeg, else pip's imageio-ffmpeg, auto-installed) ─
+_FFMPEG_PATH = None
+_FFMPEG_TRIED = False
+_FFMPEG_LOCK = threading.Lock()
+
+
+def get_ffmpeg():
+    """Return a path to an ffmpeg executable, or None. Looked up once.
+    Called from background threads only (may run pip on the first call)."""
+    global _FFMPEG_PATH, _FFMPEG_TRIED
+    with _FFMPEG_LOCK:
+        if _FFMPEG_TRIED:
+            return _FFMPEG_PATH
+        _FFMPEG_TRIED = True
+        path = shutil.which("ffmpeg")
+        if not path:
+            try:
+                import imageio_ffmpeg
+            except ImportError:
+                try:
+                    subprocess.check_call(
+                        [sys.executable, "-m", "pip", "install",
+                         "imageio-ffmpeg", "--quiet"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    import imageio_ffmpeg
+                except Exception:
+                    imageio_ffmpeg = None
+            if imageio_ffmpeg is not None:
+                try:
+                    path = imageio_ffmpeg.get_ffmpeg_exe()
+                except Exception:
+                    path = None
+        _FFMPEG_PATH = path
+        return _FFMPEG_PATH
+
+
+def _run_ffmpeg(args, timeout=20):
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000          # CREATE_NO_WINDOW
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          stdin=subprocess.DEVNULL, timeout=timeout, **kw)
+
+
+def video_probe_frame(path, max_size, at_seconds=1.0):
+    """ONE ffmpeg call: returns (meta, png_bytes). meta = dict(duration, width,
+    height, codec); png_bytes is None when no frame could be decoded.
+    Returns (None, None) when ffmpeg is unavailable.
+
+    Speed: `-skip_frame nokey` makes ffmpeg decode only keyframes, so it does
+    not have to decode every frame between the previous keyframe and the seek
+    point (~8x faster on long-GOP videos). The frame is scaled inside ffmpeg."""
+    ff = get_ffmpeg()
+    if not ff:
+        return None, None
+    w, h = max_size
+    vf = (f"scale=w='min(iw,{w})':h='min(ih,{h})'"
+          ":force_original_aspect_ratio=decrease:flags=fast_bilinear")
+    meta = {"duration": None, "width": None, "height": None, "codec": ""}
+    png = None
+    tries = [at_seconds, 0] if at_seconds and at_seconds > 0 else [0]
+    for t in tries:
+        cmd = [ff, "-hide_banner", "-loglevel", "info", "-skip_frame", "nokey"]
+        if t > 0:
+            cmd += ["-ss", f"{t:.3f}"]
+        cmd += ["-i", path, "-frames:v", "1", "-an", "-sn", "-vf", vf,
+                "-f", "image2pipe", "-vcodec", "png", "-"]
+        try:
+            res = _run_ffmpeg(cmd)
+        except Exception:
+            continue
+        txt = res.stderr.decode("utf-8", "replace")
+        if meta["duration"] is None:
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", txt)
+            if m:
+                meta["duration"] = (int(m.group(1)) * 3600
+                                    + int(m.group(2)) * 60 + float(m.group(3)))
+            m = re.search(r"Video:\s*([A-Za-z0-9_]+).*?(?<!\d)(\d{2,5})x(\d{2,5})(?!\d)",
+                          txt)
+            if m:
+                meta["codec"] = m.group(1)
+                meta["width"], meta["height"] = int(m.group(2)), int(m.group(3))
+        if res.stdout and res.stdout[:4] == b"\x89PNG":
+            png = res.stdout
+            break
+    return meta, png
+
 
 # ─────────────────────────────────────────────
 # CONFIG
@@ -480,6 +579,9 @@ class FileTree(tk.Frame):
         self._preview_job = None       # debounce timer id
         self._preview_img = None       # keep a reference (Tk would GC it)
         self._preview_last_size = (0, 0)
+        self._anim_job = None          # after() id of the running GIF animation
+        self._anim_frames = None       # [(PIL.Image, delay_ms), ...]
+        self._anim_index = 0
         self.root_path = root_path
         self.on_select_cb = on_select
         self.readonly = readonly
@@ -620,6 +722,9 @@ class FileTree(tk.Frame):
         self.tree.bind("<ButtonPress-1>", self._drag_start)
         self.tree.bind("<B1-Motion>", self._drag_motion)
         self.tree.bind("<ButtonRelease-1>", self._drag_end)
+        # Ctrl+A = select all (same as in the editable drive trees)
+        self.tree.bind("<Control-a>", self._select_all)
+        self.tree.bind("<Control-A>", self._select_all)
         self._drag_data = {"item": None, "x": 0, "y": 0, "dragging": False}
 
     def _drag_start(self, event):
@@ -648,6 +753,7 @@ class FileTree(tk.Frame):
         t.bind("<F2>", lambda e: self.rename_selected())
         t.bind("<Delete>", lambda e: self.delete_selected())
         t.bind("<Control-a>", self._select_all)
+        t.bind("<Control-A>", self._select_all)
         t.bind("<Escape>", self._dd_cancel)
         t.bind("<ButtonPress-1>", self._dd_press)
         t.bind("<B1-Motion>", self._dd_motion)
@@ -1174,12 +1280,16 @@ class FileTree(tk.Frame):
                                 padx=4, pady=4)
         self.preview_frame.bind("<Configure>", self._preview_on_resize)
         self._preview_clear()
+        # look up / install ffmpeg in the background so the first video
+        # preview doesn't have to wait for it
+        threading.Thread(target=get_ffmpeg, daemon=True).start()
 
     def _preview_clear(self, message="No image selected"):
         """Reset the panel to its placeholder state."""
         self._preview_token += 1
         self._preview_path = None
         self._preview_img = None
+        self._anim_stop()
         if self._preview_job is not None:
             try:
                 self.after_cancel(self._preview_job)
@@ -1200,7 +1310,7 @@ class FileTree(tk.Frame):
             iid = focus if focus in sel else sel[-1]
             path = getattr(self.tree, "_item_paths", {}).get(iid)
         if (path and os.path.isfile(lp(path))
-                and Path(path).suffix.lower() in IMAGE_EXTS):
+                and Path(path).suffix.lower() in PREVIEWABLE_EXTS):
             if path != self._preview_path:
                 self._preview_request(path)
         else:
@@ -1243,57 +1353,196 @@ class FileTree(tk.Frame):
                          args=(path, size, token), daemon=True).start()
 
     def _preview_worker(self, path, size, token):
-        """Background thread: disk I/O + decoding + resizing (no Tk calls)."""
+        """Background thread: disk I/O + decoding + resizing (no Tk calls).
+        Result is (kind, payload, info, error) with kind in
+        'still' (PIL image), 'anim' (list of (PIL image, delay_ms))."""
         try:
-            img = Image.open(lp(path))
-            orig_w, orig_h = img.size
-            fmt = img.format or ""
-            try:
-                img.draft("RGB", (size[0] * 2, size[1] * 2))  # fast JPEG decode
-            except Exception:
-                pass
-            try:
-                img = ImageOps.exif_transpose(img)
-            except Exception:
-                pass
-            img = img.convert("RGBA")
-            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
-            img.thumbnail(size, resample)      # never upscales
-            # flatten transparency onto the panel background
-            bg = Image.new("RGBA", img.size, BG2)
-            bg.alpha_composite(img)
-            img = bg.convert("RGB")
+            ext = Path(path).suffix.lower()
             try:
                 fsize = format_size(os.path.getsize(lp(path)))
             except Exception:
                 fsize = ""
-            info = f"{os.path.basename(path)}\n{orig_w} × {orig_h} px"
-            if fsize:
-                info += f"  ·  {fsize}"
-            if fmt:
-                info += f"  ·  {fmt}"
-            result = (img, info, None)
+            if ext in VIDEO_EXTS:
+                result = self._preview_load_video(path, size, fsize)
+            else:
+                result = self._preview_load_image(path, size, fsize, ext)
         except Exception as exc:
-            result = (None, os.path.basename(path), str(exc))
+            result = ("error", None, os.path.basename(path), str(exc))
         try:
             self.after(0, lambda: self._preview_apply(token, *result))
         except Exception:
             pass  # widget destroyed
 
-    def _preview_apply(self, token, pil_img, info, error):
+    @staticmethod
+    def _flatten(img, size):
+        """RGBA image -> RGB thumbnail composited on the panel background."""
+        resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+        img = img.convert("RGBA")
+        img.thumbnail(size, resample)          # never upscales
+        bg = Image.new("RGBA", img.size, BG2)
+        bg.alpha_composite(img)
+        return bg.convert("RGB")
+
+    def _preview_load_image(self, path, size, fsize, ext):
+        img = Image.open(lp(path))
+        orig_w, orig_h = img.size
+        fmt = img.format or ""
+        n_frames = getattr(img, "n_frames", 1)
+
+        info = f"{os.path.basename(path)}\n{orig_w} × {orig_h} px"
+        if fsize:
+            info += f"  ·  {fsize}"
+        if fmt:
+            info += f"  ·  {fmt}"
+
+        # animated GIF -> list of frames
+        if ext == ".gif" and n_frames > 1:
+            frames, total_ms = [], 0
+            for i in range(min(n_frames, GIF_MAX_FRAMES)):
+                try:
+                    img.seek(i)
+                except EOFError:
+                    break
+                delay = img.info.get("duration", 100)
+                if not delay or delay < 20:      # browsers treat 0/10ms as 100ms
+                    delay = 100
+                frames.append((self._flatten(img.copy(), size), delay))
+                total_ms += delay
+                if total_ms / 1000.0 >= GIF_MAX_SECONDS:
+                    break
+            if len(frames) > 1:
+                info += f"  ·  {n_frames} frames"
+                return ("anim", frames, info, None)
+            if frames:
+                return ("still", frames[0][0], info, None)
+
+        try:
+            img.draft("RGB", (size[0] * 2, size[1] * 2))  # fast JPEG decode
+        except Exception:
+            pass
+        try:
+            img = ImageOps.exif_transpose(img)
+        except Exception:
+            pass
+        return ("still", self._flatten(img, size), info, None)
+
+    _VIDEO_CACHE = {}          # (path, mtime, size, wh) -> (PIL image, info)
+    _VIDEO_CACHE_MAX = 64
+
+    def _preview_load_video(self, path, size, fsize):
+        name = os.path.basename(path)
+        if not PIL_AVAILABLE:
+            return ("error", None, name, "Pillow missing")
+        try:
+            st = os.stat(lp(path))
+            key = (path, st.st_mtime_ns, st.st_size, size)
+        except Exception:
+            key = None
+        if key and key in self._VIDEO_CACHE:
+            thumb, info = self._VIDEO_CACHE[key]
+            return ("still", thumb, info, None)
+
+        meta, png = video_probe_frame(path, size, 1.0)
+        if meta is None:
+            return ("error", None, name, "ffmpeg not available")
+        if not png:
+            return ("error", None, name, "Cannot decode a frame")
+        frame = Image.open(io.BytesIO(png))
+        frame.load()
+        thumb = self._flatten(frame, size)
+        self._draw_play_badge(thumb)
+
+        parts = []
+        if meta.get("width"):
+            parts.append(f"{meta['width']} × {meta['height']} px")
+        if meta.get("duration"):
+            parts.append(self._fmt_duration(meta["duration"]))
+        if fsize:
+            parts.append(fsize)
+        if meta.get("codec"):
+            parts.append(meta["codec"])
+        info = name + ("\n" + "  ·  ".join(parts) if parts else "")
+        if key:
+            if len(self._VIDEO_CACHE) >= self._VIDEO_CACHE_MAX:
+                self._VIDEO_CACHE.pop(next(iter(self._VIDEO_CACHE)))
+            self._VIDEO_CACHE[key] = (thumb, info)
+        return ("still", thumb, info, None)
+
+    @staticmethod
+    def _fmt_duration(sec):
+        sec = int(round(sec))
+        h, rem = divmod(sec, 3600)
+        m, s = divmod(rem, 60)
+        return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+    @staticmethod
+    def _draw_play_badge(img):
+        """Small translucent ▶ badge in the corner so videos are recognizable."""
+        try:
+            from PIL import ImageDraw
+            d = min(img.size) // 5
+            d = max(24, min(d, 56))
+            pad = 8
+            x0, y0 = pad, img.height - d - pad
+            over = Image.new("RGBA", img.size, (0, 0, 0, 0))
+            dr = ImageDraw.Draw(over)
+            dr.ellipse([x0, y0, x0 + d, y0 + d], fill=(0, 0, 0, 150))
+            cx, cy, r = x0 + d / 2, y0 + d / 2, d * 0.22
+            dr.polygon([(cx - r * 0.6, cy - r), (cx - r * 0.6, cy + r),
+                        (cx + r, cy)], fill=(255, 255, 255, 235))
+            base = img.convert("RGBA")
+            base.alpha_composite(over)
+            img.paste(base.convert("RGB"))
+        except Exception:
+            pass
+
+    def _preview_apply(self, token, kind, payload, info, error):
         if token != self._preview_token:
             return  # selection changed while loading
         try:
-            if pil_img is None:
+            self._anim_stop()
+            if kind == "error" or payload is None:
                 self._preview_img = None
-                self.preview_label.config(image="", text="Cannot preview this file")
+                msg = "Cannot preview this file"
+                if error and "ffmpeg" in error:
+                    msg = "Install ffmpeg to preview videos"
+                self.preview_label.config(image="", text=msg)
                 self.preview_info.config(text=info)
                 return
-            self._preview_img = ImageTk.PhotoImage(pil_img)
-            self.preview_label.config(image=self._preview_img, text="")
             self.preview_info.config(text=info)
+            if kind == "anim":
+                self._anim_frames = payload
+                self._anim_index = 0
+                self._anim_tick(token)
+                return
+            self._preview_img = ImageTk.PhotoImage(payload)
+            self.preview_label.config(image=self._preview_img, text="")
         except Exception:
             pass
+
+    # ── GIF animation ──
+    def _anim_stop(self):
+        if self._anim_job is not None:
+            try:
+                self.after_cancel(self._anim_job)
+            except Exception:
+                pass
+            self._anim_job = None
+        self._anim_frames = None
+
+    def _anim_tick(self, token):
+        self._anim_job = None
+        frames = self._anim_frames
+        if not frames or token != self._preview_token:
+            return
+        try:
+            img, delay = frames[self._anim_index % len(frames)]
+            self._preview_img = ImageTk.PhotoImage(img)
+            self.preview_label.config(image=self._preview_img, text="")
+        except Exception:
+            return
+        self._anim_index = (self._anim_index + 1) % len(frames)
+        self._anim_job = self.after(delay, lambda: self._anim_tick(token))
 
     def _preview_fallback_tk(self, path, size):
         """No Pillow: Tk itself can only show PNG/GIF (scaled down by integer
