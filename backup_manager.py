@@ -19,6 +19,9 @@ import json
 import queue
 import re
 import io
+import fnmatch
+import weakref
+from collections import deque
 
 # ── Try to import tkinterdnd2 (real DnD from Explorer) ──────────────────────
 # Auto-install if missing so user doesn't need to do anything manually.
@@ -201,6 +204,58 @@ FONT_BOLD   = ("Segoe UI", 10, "bold")
 FONT_TITLE  = ("Segoe UI", 13, "bold")
 FONT_SMALL  = ("Segoe UI", 8)
 FONT_MONO   = ("Consolas", 9)
+
+# ── Magnifier toolbar icon: vector SVG source (24x24), pre-rendered to antialiased
+# 22x22 PNGs because Tk cannot draw SVG itself.  Colors: TEXT_DIM / TEXT / ACCENT2.
+SEARCH_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2.4" stroke-linecap="round">'
+    '<circle cx="10" cy="10" r="6.5"/><line x1="15" y1="15" x2="21" y2="21"/></svg>')
+SEARCH_ICON_OFF_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABYAAAAWCAYAAADEtGw7AAAABmJLR0QA/wD/AP+gvaeTAA"
+    "ACRklEQVQ4jdWTO08TUBTHf+e2NeVhqmMNgbioCIOvL4Bu6kRSjCYqCtZENBEsJXEwTRgM"
+    "LQUXBpu2KoMmxC/AhJi4oINxMDI4CAoxUSPysNX2Hoe2pkIfElz8T+c+zu/877n3wv8mKT"
+    "Xp8004PI1zHYi2o9KMqEtUPiA6KSqJWDTwadPg7uBQM9ZMAK1lEr6p6LV4JDj+1+A89Bmw"
+    "E0gDD0X0qVqTRrQFOA805DL1ajwSHKsK9vkmHJ6mdy/zTt9aY08kwwOzxZv9oVCtXa5PIn"
+    "oKyACH48P9r0qBTSHwNM515KFpo3JyPRQgFgqtmeXtZ1GZAZwKt8o5/g1GtB1AVR7FooE3"
+    "5RJiscs/xdjB/HGP9/aO1FQGwz4AY+x0OWhBWdHCnppVY5uqgd0AqKSqgZ1fd6QABVBj3R"
+    "XBojIPYHO3X9lx/UoruYvXtDMzX9mx6GS+QKc/FKqtBBZH9ko+fDF+++bnao4TwBLQkF2p"
+    "S/j9d12lEroCkTOo6SJneaRs8eJBd3/4HCoPAFCZEWMHXat1TzIZZ1o9Sy0KPTmoCqKpjD"
+    "UH75d5QRu/dH+4B5U7gLOcG0RTqLiBRWtsW6k3b9ZPxCPBMZN1HAIeA9+LlhR4LnDa/th2"
+    "AFgAvEZl+sKN4f1VHRerMxRyO9dqdmONS7OO94nRvi+FtUt90T1q7BSwC9GPWWuO3osGXv"
+    "8VuJoqwbcEBrgYHNprrJkCvOR6fiQZHljY0OPNKhkemLXGtgGLgFcyzuatMv+Q//qot6sv"
+    "euyfQkvpFzeN4SJbeMeZAAAAAElFTkSuQmCC"
+)
+SEARCH_ICON_HOVER_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABYAAAAWCAYAAADEtGw7AAAABmJLR0QA/wD/AP+gvaeTAA"
+    "ACPklEQVQ4jdWTO0+TYRTHf+d52lia2AZDg31bICwq4uCFL4Bu6sSA0cRL4ib6FVzYjQsj"
+    "JjpoYvwCTIiJCzIYByODgfLCW2q90OKlhb7vcWhrKvQCwcX/dJ7nOed3/s8N/jdJs0lVtW"
+    "6uOC6iY6oyhGpYhTWUmbCaaceJfd43eNnbHDLGfw6calFTVNF7A73dT/YMXvY2h4z1X6N0"
+    "A2XgKaqvEFMGHUa4iZKubkvu9ifjUx3B1e0X3tacfrS+uZRKxRYbkz3Pi1ZM9BFwBaiIBO"
+    "f6eo+8awY29cDNFcdr0LIfmMs7oQCO4/z81Bu/DswDoSAw91s5/gMW0bFa8GzQiX1oVTAi"
+    "sq2YyWoqF13X7WoLVuUEAEEw1wpaV9SW6zldFRsfaAsGIlXHptQJnOnpKQEKEA75kfaOwa"
+    "1GwXAncE9+4xTVi1e2rNvesTJTdSy3PM+LtgNLIHdq4UI6HfvSFhxWMw0UUNIVE51eUA03"
+    "K3DXC9cEbtdaPGjZvHGQyX27ISqPa8N5xUx2mdLLlUSifDS/MewHMlGDClAKBeaM0+IF7f"
+    "rSK9nCBKIPgVArN0AJiIBmrW9Hm715s3OiPxmfEoKzIrwAfjUsKfAG5Kq15jSIB5L0bTCX"
+    "yW6e7Oi4UUtLGpFD3wet3Q6zZVf7+uJf62ur+eKxwNdZUAfIqdrzA8nD7/cE7qR28AOBAd"
+    "bWisd968+CJEGz2MpIfyLh7Trj/SqVii1a346CZkGS6oeHDsr8S8v5H8nM+saFfwptpt+e"
+    "lNz6TIXx6QAAAABJRU5ErkJggg=="
+)
+SEARCH_ICON_ON_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABYAAAAWCAYAAADEtGw7AAAABmJLR0QA/wD/AP+gvaeTAA"
+    "ACNklEQVQ4jdXTy08TURTH8e+5bYcWGhOXNSTGjVph4esfQHfqigQMtaWoCSSi/4Ib9sYN"
+    "C0haLFQljf8AK8TEDbowLowsXKEQEx/RGJ2ZTu9x0amp0AcEN/5W574+czJzB/63SKvJkY"
+    "pGkoE/ajHDopoGYgIfFFlxJFqYz8infcO5ZS9trFREGWxz5rvCndI1Z3HPcG7ZS0dq8hw4"
+    "DHgKjwSeiaiHZcCKyQvaD6DK7VLWme0Kj1Q00htUX4WdvjPWXi7m4hvNmyfntNdPVovAVY"
+    "VARc8tZnpet4JNo0gG/miIeohe2YkCzE/JT+dHLAesC0SNmrvtOv4DW8xwWD5+kOl52+7A"
+    "/JRURc1MfaSXRiqa6AiDngyLtXZoI+JFGnsSfYF/tDOsxMPC7QZHA1xA69sl3hE2sFn3Ge"
+    "gGu4eqg9Q/vNogttkRVmQlnJqYnNPeTrBYboXly8W8fO4IOxItAN8E7feT1cLknMZaHZgo"
+    "exlBbobt3Gv78OZB/qE/LlAKh+uiZibhRJ4GX/H8ZHVAYbqOqgAuomfa3aBdv3S+7E8j3B"
+    "eItusGcIE46LaxOtTqzpudE6WsMyuqZ1XkCfCraUmBF6BjQcyeBtkCSVlj1q6XvVNdO27O"
+    "xILGawn/mFhisajzvjAqXxpr48vucVOLrIIeAT6K6oWFbM+bPcHd0gk/EAxwY8k9YY2sgq"
+    "RAt40JzhfH+rZ2veP9ppiLbxirQ6DbIKlazUkf1Pwr2SVN5cvVi/8UbZXfxEDcIJNpOiAA"
+    "AAAASUVORK5CYII="
+)
 
 # ── "New folder" toolbar icon (flat folder + green "+" badge, 20x20 PNG) ──
 NEW_FOLDER_ICON_B64 = (
@@ -556,6 +611,10 @@ def _norm_path(p):
 # FILE TREE WIDGET (reused in multiple panels)
 # ─────────────────────────────────────────────
 class FileTree(tk.Frame):
+    SEARCH_LIMIT = 5000                  # max rows shown for one search
+    SEARCH_PANEL_DEFAULT = False         # search panel visible at startup?
+    _instances = weakref.WeakSet()       # all trees (used before ejecting)
+
     def __init__(self, parent, root_path="", on_select=None, readonly=False,
                  on_new_folder=None, show_preview=False, editable=False,
                  status_cb=None, **kwargs):
@@ -583,6 +642,18 @@ class FileTree(tk.Frame):
         self._anim_frames = None       # [(PIL.Image, delay_ms), ...]
         self._anim_index = 0
         self.root_path = root_path
+        # column sorting, remembered per folder: {norm_path: (column, descending)}
+        self._sort_by_path = {}
+        # file name search (see SEARCH section)
+        self._search_root = None       # folder being searched; None = normal view
+        self._search_cancel = None     # threading.Event of the running search
+        self._search_thread = None
+        self._search_panel_visible = self.SEARCH_PANEL_DEFAULT  # magnifier toggles it
+        # "Only current folder" mode: rows are highlighted, not filtered
+        self._find_query = None        # casefolded query of the active find
+        self._find_path = None         # path of the current match
+        FileTree._instances.add(self)
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self.on_select_cb = on_select
         self.readonly = readonly
         self.on_new_folder_cb = on_new_folder
@@ -594,6 +665,7 @@ class FileTree(tk.Frame):
         # Toolbar
         toolbar = tk.Frame(self, bg=BG3, pady=4)
         toolbar.pack(fill="x", side="top")
+        self.toolbar = toolbar
 
         # Back button = go up one folder level
         self.btn_back = tk.Button(toolbar, text="◀", command=self.go_up,
@@ -615,7 +687,7 @@ class FileTree(tk.Frame):
                   bg=BG3, fg=TEXT_DIM, font=FONT_BOLD, relief="flat", bd=0,
                   padx=8, cursor="hand2")
         self.btn_up.pack(side="left", padx=(0, 4))
-        tk.Button(toolbar, text="🔄", command=self.refresh,
+        tk.Button(toolbar, text="🔄", command=self._on_refresh_button,
                   bg=BG3, fg=TEXT_DIM, font=FONT_BOLD, relief="flat", bd=0,
                   padx=8, cursor="hand2").pack(side="left", padx=(0, 6))
 
@@ -628,18 +700,23 @@ class FileTree(tk.Frame):
                       bg=BG3, activebackground=BG3, relief="flat", bd=0,
                       padx=4, cursor="hand2").pack(side="left", padx=(0, 6))
 
+        # Magnifier = checkbox that shows / hides the search panel
+        self._build_search_toggle(toolbar)
+        self._build_search_bar()
+
         # Treeview
         cols = ("size", "modified")
         self.tree = ttk.Treeview(self, columns=cols, show="tree headings",
                                   selectmode="extended")
-        self.tree.heading("#0", text="Name", anchor="w")
-        self.tree.heading("size", text="Size", anchor="e")
-        self.tree.heading("modified", text="Modified", anchor="w")
+        for col, anchor in (("#0", "w"), ("size", "e"), ("modified", "w")):
+            self.tree.heading(col, text=self.HEADINGS[col], anchor=anchor,
+                              command=lambda c=col: self._on_heading_click(c))
         self.tree.column("#0", width=260, minwidth=120)
         self.tree.column("size", width=80, minwidth=60, anchor="e")
         self.tree.column("modified", width=130, minwidth=100)
 
         self._style_tree()
+        self.tree.tag_configure("match", background="#854d0e", foreground=TEXT)
         self.tree.tag_configure("droptarget", background="#1e40af", foreground=TEXT)
 
         vsb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
@@ -654,6 +731,8 @@ class FileTree(tk.Frame):
 
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Control-f>", self._focus_search)
+        self.tree.bind("<Control-F>", self._focus_search)
 
         # Mouse back/forward buttons — Back = go up one folder level
         for widget in (self.tree, self):
@@ -676,6 +755,11 @@ class FileTree(tk.Frame):
         style.configure("Treeview.Heading",
                          background=BG3, foreground=TEXT_DIM,
                          font=FONT_BOLD, relief="flat", padding=(4, 4))
+        # hover / press on a clickable header: stay dark instead of clam's
+        # light default (which made the header text hard to read)
+        style.map("Treeview.Heading",
+                   background=[("pressed", ACCENT), ("active", "#2d3448")],
+                   foreground=[("pressed", TEXT), ("active", TEXT)])
         style.map("Treeview",
                    background=[("selected", ACCENT)],
                    foreground=[("selected", TEXT)])
@@ -713,6 +797,428 @@ class FileTree(tk.Frame):
                          fieldbackground=BG, foreground=TEXT,
                          insertcolor=TEXT, bordercolor=BORDER,
                          lightcolor=BG, darkcolor=BG)
+
+    # ══════════════════════════════════════════
+    # SEARCH by name on the WHOLE drive of the current folder (or, with
+    # "Only current folder", just highlight matches in the folder shown).
+    # Read-only: the worker thread only lists folders and never touches Tk.
+    # Results can't be renamed / deleted / dragged (Control Panel mirrors
+    # those actions to drives by NAME in the current folder, so doing that
+    # on an item from a subfolder could hit the wrong file). Double-click a
+    # result to go to it.
+    # ══════════════════════════════════════════
+    def _build_search_toggle(self, toolbar):
+        """Magnifier icon (anti-aliased, rendered from SVG) acting as a checkbox."""
+        self._search_toggle_hover = False
+        self._search_icons = {
+            "off": tk.PhotoImage(data=SEARCH_ICON_OFF_B64),
+            "hover": tk.PhotoImage(data=SEARCH_ICON_HOVER_B64),
+            "on": tk.PhotoImage(data=SEARCH_ICON_ON_B64),
+        }
+        c = tk.Canvas(toolbar, width=30, height=26, bg=BG3, bd=0,
+                      highlightthickness=0, cursor="hand2")
+        c.pack(side="left", padx=(0, 6))
+        c.bind("<Button-1>", lambda e: self.toggle_search_panel())
+        c.bind("<Enter>", lambda e: self._draw_search_toggle(True))
+        c.bind("<Leave>", lambda e: self._draw_search_toggle(False))
+        self.search_toggle = c
+        self._draw_search_toggle()
+
+    def _draw_search_toggle(self, hover=None):
+        if hover is not None:
+            self._search_toggle_hover = hover
+        on = self._search_panel_visible
+        c = self.search_toggle
+        c.delete("all")
+        c.config(bg=BG if on else (BG2 if self._search_toggle_hover else BG3))
+        key = "on" if on else ("hover" if self._search_toggle_hover else "off")
+        c.create_image(15, 13, image=self._search_icons[key])
+
+    def toggle_search_panel(self, show=None):
+        """Show / hide the whole search panel; hidden = the space is freed."""
+        if show is None:
+            show = not self._search_panel_visible
+        if show == self._search_panel_visible:
+            return
+        self._search_panel_visible = show
+        if show:
+            self.search_panel.pack(fill="x", side="top", after=self.toolbar)
+            self.search_entry.focus_set()
+        else:
+            self.close_search()          # leave results / highlights first
+            self.search_panel.pack_forget()
+        self._draw_search_toggle()
+
+    def _build_search_bar(self):
+        self.search_panel = panel = tk.Frame(self, bg=BG3)
+        if self._search_panel_visible:
+            panel.pack(fill="x", side="top")
+        bar = tk.Frame(panel, bg=BG3)
+        bar.pack(fill="x", side="top")
+        tk.Label(bar, text="🔍", bg=BG3, fg=TEXT_DIM,
+                 font=FONT_SMALL).pack(side="left", padx=(8, 2))
+        self.search_var = tk.StringVar()
+        self.only_current = tk.BooleanVar(value=False)
+
+        def button(parent, text, cmd):
+            return tk.Button(parent, text=text, command=cmd, bg=BG2, fg=TEXT_DIM,
+                             font=FONT_SMALL, relief="flat", bd=0, padx=7,
+                             cursor="hand2")
+
+        # buttons are packed first (from the right) so that in a narrow panel
+        # the entry shrinks instead of the buttons being cut off
+        for text, cmd in (("✕", self.close_search), ("■", self.stop_search),
+                          ("Search", self.start_search),
+                          (">", lambda: self.step_match(1)),
+                          ("<", lambda: self.step_match(-1))):
+            button(bar, text, cmd).pack(side="right", padx=(0, 4), pady=(0, 4))
+        self.search_entry = tk.Entry(bar, textvariable=self.search_var, font=FONT_MONO,
+                                     bg=BG, fg=TEXT, insertbackground=TEXT,
+                                     relief="flat", bd=3, width=8)
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=4, pady=(0, 4))
+        self.search_entry.bind("<Return>", self._on_search_enter)
+        self.search_entry.bind("<Shift-Return>", lambda e: self.step_match(-1))
+        self.search_entry.bind("<Escape>", lambda e: self.close_search())
+
+        options = tk.Frame(panel, bg=BG3)
+        options.pack(fill="x", side="top")
+        tk.Checkbutton(options, text="Only current folder", variable=self.only_current,
+                       command=self._on_mode_toggle, bg=BG3, fg=TEXT_DIM,
+                       selectcolor=BG, activebackground=BG3, activeforeground=TEXT,
+                       font=FONT_SMALL, relief="flat", bd=0, highlightthickness=0,
+                       cursor="hand2").pack(side="left", padx=(6, 0), pady=(0, 3))
+        self.search_status = tk.Label(options, text="", bg=BG3, fg=TEXT_DIM,
+                                      font=FONT_SMALL)
+        self.search_status.pack(side="right", padx=(0, 8), pady=(0, 3))
+
+    def _focus_search(self, event=None):
+        if not self._search_panel_visible:
+            self.toggle_search_panel(True)
+        self.search_entry.focus_set()
+        self.search_entry.select_range(0, "end")
+        return "break"
+
+    @property
+    def searching(self):
+        """True while the tree shows search results (running or finished)."""
+        return self._search_root is not None
+
+    @staticmethod
+    def _search_base(path):
+        """Top of the drive (or network share) that holds `path`."""
+        anchor = Path(path).anchor
+        if anchor and os.path.isdir(lp(anchor)):
+            return anchor
+        return path
+
+    @staticmethod
+    def _matches(name_lower, query):
+        if "*" in query or "?" in query:
+            return fnmatch.fnmatchcase(name_lower, query)
+        return query in name_lower
+
+    def _on_search_enter(self, event=None):
+        """Enter: new search; Enter again on the same text: next match."""
+        query = self.search_var.get().strip().casefold()
+        if self.only_current.get() and query and query == self._find_query:
+            self.step_match(1)
+        else:
+            self.start_search()
+
+    def _on_mode_toggle(self):
+        query = self.search_var.get()
+        self.close_search()
+        if query.strip():
+            self.search_var.set(query)
+            self.start_search()
+
+    def _match_rows(self):
+        """Matching rows in their current on-screen order (survives sorting)."""
+        keys = getattr(self.tree, "_item_keys", {})
+        return [i for i in self.tree.get_children()
+                if self._matches(keys[i][1], self._find_query)]
+
+    def _mark_matches(self):
+        rows = self._match_rows()
+        for iid in self.tree.get_children():
+            tags = [t for t in self.tree.item(iid, "tags") if t != "match"]
+            if iid in rows:
+                tags.append("match")
+            self.tree.item(iid, tags=tags)
+        return rows
+
+    def _show_match(self, rows, index):
+        """Select the match and scroll to it."""
+        iid = rows[index]
+        self._find_path = self.tree._item_paths[iid]
+        self.tree.selection_set(iid)
+        self.tree.focus(iid)
+        self.tree.see(iid)
+        self.search_status.config(text=f"{index + 1} / {len(rows)}", fg=GREEN)
+
+    def _find_in_folder(self, query):
+        if self.searching:              # leave the recursive results first
+            self._end_search()
+            self.load(self.root_path)
+        self._find_query = query
+        rows = self._mark_matches()
+        if rows:
+            self._show_match(rows, 0)
+        else:
+            self._find_path = None
+            self.search_status.config(text="0 found", fg=ORANGE)
+
+    def _clear_find(self):
+        if self._find_query is None:
+            return
+        self._find_query = self._find_path = None
+        for iid in self.tree.get_children():
+            tags = [t for t in self.tree.item(iid, "tags") if t != "match"]
+            self.tree.item(iid, tags=tags)
+        self.search_status.config(text="")
+
+    def step_match(self, step):
+        """< > buttons: go to the previous / next match (wraps around).
+        Also steps through the results of a search with subfolders."""
+        query = self.search_var.get().strip().casefold()
+        if not query:
+            return
+        if self.only_current.get():
+            if query != self._find_query:
+                self.start_search()
+                return
+            rows = self._match_rows()
+        elif self.searching:
+            rows = list(self.tree.get_children())
+        else:
+            self.start_search()
+            return
+        if not rows:
+            return
+        current = self.tree.focus()
+        if current in rows and current in self.tree.selection():
+            index = (rows.index(current) + step) % len(rows)
+        else:
+            index = 0 if step > 0 else len(rows) - 1
+        self._show_match(rows, index)
+
+    def start_search(self):
+        query = self.search_var.get().strip().casefold()
+        if not query:
+            self.close_search()
+            return
+        if self.only_current.get():
+            self._find_in_folder(query)
+            return
+        self._clear_find()
+        if not self.root_path or not os.path.isdir(lp(self.root_path)):
+            self.search_status.config(text="Folder not available", fg=RED)
+            return
+        # search the whole drive, no matter which folder is open
+        root = self._search_base(self.root_path)
+        self._end_search()
+        self._search_root = root
+        self._search_cancel = cancel = threading.Event()
+        self.tree.delete(*self.tree.get_children())
+        self.tree._item_paths = {}
+        self.tree._item_keys = {}
+        if self.show_preview:
+            self._preview_clear()
+        if self.on_select_cb:
+            self.on_select_cb([])
+        self._apply_sort()
+        self.search_status.config(text="Searching…", fg=ORANGE)
+        results = queue.Queue()
+        self._search_thread = threading.Thread(
+            target=self._search_worker, args=(root, query, cancel, results),
+            daemon=True)
+        self._search_thread.start()
+        self._search_poll(cancel, results, 0)
+
+    def _search_worker(self, root, query, cancel, results):
+        pending = deque([root])          # breadth first: shallow hits first
+        found = 0
+        outcome = "done"
+        try:
+            while pending and outcome == "done":
+                if cancel.is_set():
+                    break
+                folder = pending.popleft()
+                try:
+                    with os.scandir(lp(folder)) as it:
+                        for entry in it:
+                            if cancel.is_set():
+                                break
+                            try:
+                                name = entry.name
+                                if name in ("$RECYCLE.BIN", "System Volume Information"):
+                                    continue
+                                full = os.path.join(folder, name)
+                                is_dir = entry.is_dir()
+                                # never follow symlinks / junctions (loops)
+                                if is_dir and not _is_reparse(full):
+                                    pending.append(full)
+                                low = name.casefold()
+                                if not self._matches(low, query):
+                                    continue
+                                size, mtime, raw_size, raw_mtime = "", "", 0, 0
+                                try:
+                                    st = entry.stat()
+                                    if not is_dir:
+                                        raw_size = st.st_size
+                                        size = format_size(raw_size)
+                                    raw_mtime = st.st_mtime
+                                    mtime = datetime.fromtimestamp(raw_mtime).strftime(
+                                        "%d.%m.%y %H:%M")
+                                except Exception:
+                                    pass
+                                results.put((full, os.path.relpath(full, root),
+                                             get_item_icon(full), is_dir, size, mtime,
+                                             raw_size, raw_mtime, low))
+                                found += 1
+                                if found >= self.SEARCH_LIMIT:
+                                    outcome = "limit"
+                                    break
+                            except OSError:
+                                continue
+                except OSError:
+                    continue             # no access / drive removed
+            if not os.path.isdir(lp(root)):
+                outcome = "lost"
+        except Exception:
+            outcome = "error"
+        finally:
+            results.put(outcome)         # always the last queue item
+
+    def _search_poll(self, cancel, results, count):
+        """Main thread: move results from the queue into the tree in batches."""
+        if cancel is not self._search_cancel:
+            return                       # closed or replaced by a newer search
+        outcome = None
+        for _ in range(250):
+            try:
+                item = results.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(item, str):
+                outcome = item
+                break
+            full, rel, icon, is_dir, size, mtime, raw_size, raw_mtime, low = item
+            iid = self.tree.insert("", "end", text=f"  {icon}  {rel}",
+                                   values=(size, mtime),
+                                   tags=("dir" if is_dir else "file",))
+            self.tree._item_paths[iid] = full
+            self.tree._item_keys[iid] = (is_dir, low, raw_size, raw_mtime)
+            count += 1
+        if outcome is None:
+            state = "Stopping…" if cancel.is_set() else "Searching…"
+            self.search_status.config(text=f"{state} {count} found", fg=ORANGE)
+            self.after(100, lambda: self._search_poll(cancel, results, count))
+            return
+        self._apply_sort()
+        if outcome == "lost":
+            text, color = "Drive / folder disconnected", RED
+        elif outcome == "error":
+            text, color = f"Search failed – {count} found", RED
+        elif outcome == "limit":
+            text, color = f"First {count} shown – narrow the search", ORANGE
+        elif cancel.is_set():
+            text, color = f"Stopped – {count} found", ORANGE
+        else:
+            text, color = f"{count} found", GREEN
+        self.search_status.config(text=text, fg=color)
+
+    def stop_search(self):
+        """Stop scanning but keep the results found so far."""
+        if self._search_cancel is not None:
+            self._search_cancel.set()
+
+    def _end_search(self):
+        """Cancel and forget the search (the caller repopulates the tree)."""
+        self.stop_search()
+        self._search_cancel = None
+        self._search_root = None
+        self.search_status.config(text="")
+
+    def close_search(self):
+        """Leave the results and show the current folder again."""
+        was_searching = self.searching
+        self._clear_find()
+        self._end_search()
+        self.search_var.set("")
+        if was_searching:
+            if os.path.isdir(lp(self.root_path)):
+                self.load(self.root_path)
+            else:
+                self.tree.delete(*self.tree.get_children())
+        self.tree.focus_set()
+
+    def _on_refresh_button(self):
+        if self.searching:
+            self.start_search()
+        else:
+            self.refresh()
+
+    def _on_destroy(self, event):
+        if event.widget is self and self._search_cancel is not None:
+            self._search_cancel.set()
+
+    @classmethod
+    def stop_searches_on(cls, paths):
+        """Stop every search running on the drives that hold `paths`.
+        Returns the worker threads so the caller can wait for them."""
+        threads = []
+        for tree in list(cls._instances):
+            root = tree._search_root
+            if root and any(same_volume(root, p) for p in paths):
+                tree.stop_search()
+                if tree._search_thread is not None:
+                    threads.append(tree._search_thread)
+        return threads
+
+    # ── Column sorting ────────────────────────
+    HEADINGS = {"#0": "Name", "size": "Size", "modified": "Modified"}
+
+    def _on_heading_click(self, col):
+        """1st click: largest -> smallest (Z→A, newest first), 2nd click:
+        the opposite, and so on. Applies to the current folder only."""
+        if not self.root_path:
+            return
+        key = _norm_path(self.root_path)
+        prev_col, prev_desc = self._sort_by_path.get(key, (None, False))
+        descending = not prev_desc if col == prev_col else True
+        self._sort_by_path[key] = (col, descending)
+        self._apply_sort()
+        self.tree.yview_moveto(0)
+
+    def _apply_sort(self):
+        """Reorder the existing rows (selection is kept) and mark the sorted
+        column with an arrow. Folders always stay above files."""
+        col, descending = self._sort_by_path.get(
+            _norm_path(self.root_path), (None, False))
+        for c, label in self.HEADINGS.items():
+            arrow = ("  ▼" if descending else "  ▲") if c == col else ""
+            self.tree.heading(c, text=label + arrow)
+        if col is None:
+            return
+        keys = getattr(self.tree, "_item_keys", {})
+        rows = list(self.tree.get_children())
+
+        def sort_key(iid):
+            _, name, size, mtime = keys[iid]
+            if col == "size":
+                return (size, name)
+            if col == "modified":
+                return (mtime, name)
+            return name
+
+        ordered = []
+        for want_dir in (True, False):
+            group = [i for i in rows if keys[i][0] == want_dir]
+            group.sort(key=sort_key, reverse=descending)
+            ordered += group
+        for index, iid in enumerate(ordered):
+            self.tree.move(iid, "", index)
 
     def _setup_dnd(self):
         """Enable drag and drop via tkinterdnd2 if available, fallback gracefully."""
@@ -789,12 +1295,22 @@ class FileTree(tk.Frame):
         if item not in self.tree.selection():
             self.tree.selection_set(item)
         self.tree.focus(item)
-        paths = self.get_selected_paths()
+        paths = self.get_selected_result_paths() if self.searching else self.get_selected_paths()
         if not paths:
             return
         menu = tk.Menu(self, tearoff=0, bg=BG2, fg=TEXT,
                        activebackground=ACCENT, activeforeground=TEXT,
                        relief="flat", bd=0)
+        if self.searching:              # results: locate only, no file actions
+            if len(paths) != 1:
+                return
+            menu.add_command(label="📂  Go to folder",
+                             command=lambda p=paths[0]: self.go_to_item_folder(p))
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+            return
         if len(paths) == 1:
             menu.add_command(label="✎  Rename\tF2", command=self.rename_selected)
             menu.add_separator()
@@ -1095,7 +1611,7 @@ class FileTree(tk.Frame):
                 ft = w
                 break
             w = getattr(w, "master", None)
-        if ft is None or not ft.root_path:
+        if ft is None or not ft.root_path or ft.searching:
             return None
         dest, mode, row, widget = None, "current", None, None
         if origin is ft.tree:
@@ -1163,6 +1679,14 @@ class FileTree(tk.Frame):
             self.tree.focus(items[0])
             self.tree.see(items[0])
 
+    def go_to_item_folder(self, path):
+        """Open the folder that CONTAINS `path` and select the item there
+        (used by "Go to folder" on search results)."""
+        if not path or not os.path.exists(lp(path)):
+            return
+        self.load(os.path.dirname(path))
+        self.select_paths([path])
+
     def refresh_async(self, on_done=None):
         """Re-list the current folder on a worker thread (never blocks the UI),
         then repopulate on the main thread. Skipped if the user navigated
@@ -1190,7 +1714,8 @@ class FileTree(tk.Frame):
     @staticmethod
     def list_directory(path):
         """Pure disk I/O — safe to call from a background thread. Returns a
-        list of (full_path, name, is_dir, size_str, mtime_str) tuples, or
+        list of (full_path, name, is_dir, size_str, mtime_str, size_bytes,
+        mtime) tuples, or
         None if the path is missing/unreadable. Does not touch any widget."""
         if not path or not os.path.exists(lp(path)):
             return None
@@ -1208,9 +1733,14 @@ class FileTree(tk.Frame):
                 stat = entry.stat()
                 size = format_size(stat.st_size) if entry.is_file() else ""
                 mtime = datetime.fromtimestamp(stat.st_mtime).strftime("%d.%m.%y %H:%M")
+                # raw values for sorting (the formatted strings don't sort)
+                raw_size = stat.st_size if entry.is_file() else 0
+                raw_mtime = stat.st_mtime
             except Exception:
                 size, mtime = "", ""
-            result.append((icon_path, entry.name, entry.is_dir(), size, mtime))
+                raw_size, raw_mtime = 0, 0
+            result.append((icon_path, entry.name, entry.is_dir(), size, mtime,
+                           raw_size, raw_mtime))
         return result
 
     def apply_entries(self, path, entries):
@@ -1219,20 +1749,40 @@ class FileTree(tk.Frame):
         widgets, so it's safe to call from the main thread after a
         background list_directory() call — used for non-blocking refreshes
         while a copy/move/sync is in progress on the same drive."""
+        if self.searching:
+            if _norm_path(path) == _norm_path(self.root_path):
+                return                  # keep the results on screen
+            self._end_search()
+        if (self._find_query is not None
+                and _norm_path(path) != _norm_path(self.root_path)):
+            self._clear_find()
         self.root_path = path
         self.path_var.set(path)
         self.tree.delete(*self.tree.get_children())
         self.tree._item_paths = {}
+        self.tree._item_keys = {}
         if self.show_preview:
             self._preview_clear()
         if not entries:
+            self._apply_sort()          # just updates the header arrows
             return
-        for full_path, name, is_dir, size, mtime in entries:
+        for full_path, name, is_dir, size, mtime, raw_size, raw_mtime in entries:
             icon = get_item_icon(full_path)
             iid = self.tree.insert("", "end", text=f"  {icon}  {name}",
                                     values=(size, mtime),
                                     tags=("dir" if is_dir else "file",))
             self.tree._item_paths[iid] = full_path
+            self.tree._item_keys[iid] = (is_dir, name.casefold(), raw_size, raw_mtime)
+        self._apply_sort()
+        if self._find_query is not None:    # refreshed: highlight again
+            rows = self._mark_matches()
+            current = [i for i in rows if self.tree._item_paths[i] == self._find_path]
+            if current:
+                self.tree.selection_set(current[0])
+                self.tree.focus(current[0])
+            text = (f"{rows.index(current[0]) + 1} / {len(rows)}" if current
+                    else f"{len(rows)} found")
+            self.search_status.config(text=text, fg=GREEN if rows else ORANGE)
 
     def load(self, path, _from_history=False):
         if not path or not os.path.exists(lp(path)):
@@ -1240,19 +1790,35 @@ class FileTree(tk.Frame):
         entries = self.list_directory(path)
         if entries is None:
             return
+        self._end_search()
         self.apply_entries(path, entries)
 
     def go_up(self):
+        if self.searching:              # "back" first leaves the results
+            self.close_search()
+            return
         parent = str(Path(self.root_path).parent)
         if parent != self.root_path:
             self.load(parent)
 
     def refresh(self):
+        if self.searching:              # don't restart a long scan by itself
+            return
         self.load(self.root_path)
 
     def _on_double_click(self, event):
+        # quick repeated clicks on a header must not open the focused folder
+        if self.tree.identify_region(event.x, event.y) in ("heading", "separator"):
+            return
         item = self.tree.focus()
         path = getattr(self.tree, "_item_paths", {}).get(item)
+        if self.searching:
+            if path and os.path.exists(lp(path)):
+                is_dir = os.path.isdir(lp(path))
+                self.load(path if is_dir else os.path.dirname(path))
+                if not is_dir:
+                    self.select_paths([path])
+            return "break"
         if path and os.path.isdir(lp(path)):
             self.load(path)
 
@@ -1260,9 +1826,7 @@ class FileTree(tk.Frame):
         if self.show_preview:
             self._preview_update_from_selection()
         if self.on_select_cb:
-            items = self.tree.selection()
-            paths = [getattr(self.tree, "_item_paths", {}).get(i) for i in items]
-            self.on_select_cb([p for p in paths if p])
+            self.on_select_cb(self.get_selected_paths())
 
     # ── Image preview panel ───────────────────────────────────────────────
     def _build_preview(self):
@@ -1574,6 +2138,13 @@ class FileTree(tk.Frame):
         self._preview_request(self._preview_path)
 
     def get_selected_paths(self):
+        if self.searching:       # results are for finding, not for file actions
+            return []
+        return self.get_selected_result_paths()
+
+    def get_selected_result_paths(self):
+        """Selected rows' paths, also while search results are shown (only for
+        locating them, e.g. "Go to folder" - never for file actions)."""
         items = self.tree.selection()
         return [getattr(self.tree, "_item_paths", {}).get(i) for i in items
                 if getattr(self.tree, "_item_paths", {}).get(i)]
@@ -1723,6 +2294,7 @@ class DrivePanel(tk.Frame):
                 self.set_status("✔ Reconnected", GREEN)
             else:
                 self.dot_label.config(fg=RED)
+                self.file_tree._end_search()
                 self.file_tree.tree.delete(*self.file_tree.tree.get_children())
                 self.file_tree.path_var.set("")
                 self.set_status("✘ Disconnected", RED)
@@ -1783,6 +2355,7 @@ class DrivePanel(tk.Frame):
         else:
             self._available = False
             self.dot_label.config(fg=RED)
+            self.file_tree._end_search()
             self.file_tree.tree.delete(*self.file_tree.tree.get_children())
             self.file_tree.path_var.set("")
 
@@ -1832,6 +2405,7 @@ class DrivePanel(tk.Frame):
             if entries is not None:
                 self.file_tree.apply_entries(listing_path, entries)
         else:
+            self.file_tree._end_search()
             self.file_tree.tree.delete(*self.file_tree.tree.get_children())
             self.file_tree.path_var.set("")
 
@@ -1986,8 +2560,12 @@ class ControlPanel(tk.Toplevel):
         tk.Label(rel_frame, text="Subfolder:", font=FONT_SMALL,
                  fg=TEXT_DIM, bg=BG).pack(side="left")
         self.rel_path_var = tk.StringVar(value="(root folder)")
-        tk.Label(rel_frame, textvariable=self.rel_path_var,
-                  font=FONT_MONO, fg=ACCENT2, bg=BG).pack(side="left", padx=6)
+        # Breadcrumb bar (like Explorer): every segment is a clickable link.
+        # It is rebuilt whenever rel_path_var is written, wherever that happens.
+        self.rel_crumbs = tk.Frame(rel_frame, bg=BG)
+        self.rel_crumbs.pack(side="left", padx=6)
+        self.rel_path_var.trace_add("write", lambda *a: self._render_breadcrumbs())
+        self._render_breadcrumbs()
         tk.Label(rel_frame, text="← drives follow this folder",
                   font=FONT_SMALL, fg=TEXT_DIM, bg=BG).pack(side="left")
         tk.Button(rel_frame, text="⬆ to root", command=self._go_to_root,
@@ -2405,6 +2983,43 @@ class ControlPanel(tk.Toplevel):
     def _go_to_root(self):
         self.source_tree.load(self.src_var.get())
 
+    def _render_breadcrumbs(self):
+        """Draw 'root › Folder › Subfolder' with each part clickable."""
+        box = self.rel_crumbs
+        for w in box.winfo_children():
+            w.destroy()
+        rel = self.rel_path_var.get()
+        parts = ([] if rel in ("", "(root folder)")
+                 else [x for x in re.split(r"[\\/]+", rel) if x])
+        root = os.path.normpath(self.src_var.get() or ".")
+        crumbs = [(os.path.basename(root) or root, root)]
+        for i, name in enumerate(parts):
+            crumbs.append((name, os.path.join(root, *parts[:i + 1])))
+
+        def make(text, target, current):
+            base = TEXT if current else ACCENT2
+            font = FONT_MONO
+            lbl = tk.Label(box, text=text, font=font, fg=base, bg=BG,
+                           cursor="hand2", padx=1)
+            lbl.bind("<Enter>", lambda e: lbl.config(
+                fg=TEXT, font=(font[0], font[1], "underline")))
+            lbl.bind("<Leave>", lambda e: lbl.config(fg=base, font=font))
+            lbl.bind("<Button-1>", lambda e: self._open_crumb(target))
+            return lbl
+
+        for i, (text, target) in enumerate(crumbs):
+            if i:
+                tk.Label(box, text="›", font=FONT_MONO, fg=TEXT_DIM,
+                         bg=BG).pack(side="left", padx=2)
+            make(text, target, i == len(crumbs) - 1).pack(side="left")
+        if not parts:
+            tk.Label(box, text="(root folder)", font=FONT_SMALL, fg=TEXT_DIM,
+                     bg=BG).pack(side="left", padx=(6, 0))
+
+    def _open_crumb(self, path):
+        if os.path.isdir(lp(path)):
+            self.source_tree.load(path)
+
     # ══════════════════════════════════════════
     # DROP QUEUE PANEL
     # ══════════════════════════════════════════
@@ -2790,12 +3405,24 @@ class ControlPanel(tk.Toplevel):
         # If the right-clicked row isn't part of the current selection, select just it.
         if item not in tree.selection():
             tree.selection_set(item)
-        paths = self.source_tree.get_selected_paths()
+        paths = (self.source_tree.get_selected_result_paths()
+                 if self.source_tree.searching
+                 else self.source_tree.get_selected_paths())
         if not paths:
             return
         menu = tk.Menu(self, tearoff=0, bg=BG2, fg=TEXT,
                         activebackground=ACCENT, activeforeground=TEXT,
                         relief="flat", bd=0)
+        if self.source_tree.searching:
+            # search results: only locate. Rename / Remove mirror actions to the
+            # drives by NAME in the current folder, so they would be unsafe here.
+            if len(paths) != 1:
+                return
+            menu.add_command(
+                label="📂  Go to folder",
+                command=lambda p=paths[0]: self.source_tree.go_to_item_folder(p))
+            menu.tk_popup(event.x_root, event.y_root)
+            return
         if len(paths) == 1:
             menu.add_command(label="✎  Rename", command=self._source_rename_selected)
             menu.add_separator()
@@ -3453,10 +4080,14 @@ class ControlPanel(tk.Toplevel):
         msg = "Safely eject the following drives?\n\n" + "\n".join(names)
         if not messagebox.askyesno("Safely Eject All Drives", msg):
             return
-        threading.Thread(target=self._do_eject, args=(drives,), daemon=True).start()
+        searches = FileTree.stop_searches_on([path for _, path in drives])
+        threading.Thread(target=self._do_eject, args=(drives, searches),
+                         daemon=True).start()
 
-    def _do_eject(self, drives):
+    def _do_eject(self, drives, searches=()):
         # Background thread — all Tk access goes through self._ui(...).
+        for thread in searches:          # let them release the drive first
+            thread.join(timeout=3)
         system = platform.system()
         results = []
         for drive_idx, drive_path in drives:
