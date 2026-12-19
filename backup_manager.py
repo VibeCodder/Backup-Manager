@@ -3060,8 +3060,19 @@ class ControlPanel(tk.Toplevel):
                                       highlightthickness=2,
                                       highlightbackground=BORDER,
                                       highlightcolor=ACCENT)
-        self.drop_surface.pack(fill="x", padx=6, pady=(0, 4))
+        self.drop_surface.pack(fill="x", padx=6, pady=(0, 2))
         self.drop_surface.pack_propagate(False)
+
+        # Checked by default: items are removed from the drop zone once an
+        # operation on them finishes (items that failed stay in the queue).
+        self.remove_after_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(
+            outer, text="Remove files/folders from the list after operation finishes",
+            variable=self.remove_after_var,
+            bg=BG3, fg=TEXT, selectcolor=BG2,
+            activebackground=BG3, activeforeground=TEXT,
+            font=FONT_SMALL, cursor="hand2", relief="flat", bd=0
+        ).pack(anchor="w", padx=6, pady=(0, 4))
 
         # Placeholder label (shown when queue is empty)
         self.drop_placeholder = tk.Label(
@@ -3189,6 +3200,12 @@ class ControlPanel(tk.Toplevel):
             self._queue_items.clear()
             self._queue_refresh()
             self._selected_paths = []
+
+    def _queue_discard(self, done_paths):
+        """Remove successfully processed paths from the drop queue."""
+        done = set(done_paths)
+        self._queue_items = [p for p in self._queue_items if p not in done]
+        self._queue_refresh()
 
     def _queue_remove_selected(self):
         sel = list(self.queue_listbox.curselection())
@@ -3769,7 +3786,8 @@ class ControlPanel(tk.Toplevel):
             self.log.log("Copy in progress – please wait!", "warn")
             return
         # Priority: drop queue > tree selection
-        if hasattr(self, '_queue_items') and self._queue_items:
+        from_queue = bool(getattr(self, '_queue_items', None))
+        if from_queue:
             paths = list(self._queue_items)
         else:
             paths = self._selected_paths
@@ -3781,9 +3799,10 @@ class ControlPanel(tk.Toplevel):
         if not drives:
             messagebox.showerror("No drives", "No active destination drives.")
             return
-        self._start_op(self._do_copy, paths, drives)
+        clear_after = from_queue and self.remove_after_var.get()
+        self._start_op(self._do_copy, paths, drives, clear_after)
 
-    def _do_copy(self, src_paths, drives):
+    def _do_copy(self, src_paths, drives, clear_after=False):
         # Runs on a worker thread started by _start_op (which already set
         # _copying / disabled buttons and finalises the UI afterwards).
         # No Tk widget may be touched directly — use self._ui(...).
@@ -3791,6 +3810,7 @@ class ControlPanel(tk.Toplevel):
         self._clear_all_drive_statuses()
         total = len(src_paths) * len(drives)
         done  = 0
+        failed_sources = set()
         self._ui(self.log.log, f"Copying: {len(src_paths)} item(s) → {len(drives)} drive(s)", "info")
         for drive_idx, drive_root in drives:
             check_cancel(cancel)
@@ -3821,6 +3841,7 @@ class ControlPanel(tk.Toplevel):
                     raise
                 except Exception as e:
                     self._ui(self.log.log, f"✘ {name} → Drive {drive_idx+1}: {e}", "err")
+                    failed_sources.add(src)
                 done += 1
                 self._ui(self.progress_var.set, (done / total) * 100)
                 now = time.time()
@@ -3829,6 +3850,9 @@ class ControlPanel(tk.Toplevel):
                     last_refresh = now
             self._ui(panel.set_status, "✔ Done", GREEN)
             panel.refresh_async()
+        if clear_after:
+            self._ui(self._queue_discard,
+                     [p for p in src_paths if p and p not in failed_sources])
         self._ui(self.log.log, "Copy complete!", "ok")
         return ("Done", "Copy completed successfully!")
 
@@ -3958,6 +3982,7 @@ class ControlPanel(tk.Toplevel):
         if self._copying:
             self.log.log("Operation in progress – please wait!", "warn")
             return
+        from_queue = bool(getattr(self, '_queue_items', None))
         paths = self._selected_paths
         if not paths:
             messagebox.showwarning("Nothing selected", "Select items to delete from drives.")
@@ -3973,12 +3998,14 @@ class ControlPanel(tk.Toplevel):
             msg += f"\n... and {len(names)-8} more"
         if not messagebox.askyesno("Confirm delete", msg):
             return
-        self._start_op(self._do_delete, paths, drives)
+        clear_after = from_queue and self.remove_after_var.get()
+        self._start_op(self._do_delete, paths, drives, clear_after)
 
-    def _do_delete(self, paths, drives):
+    def _do_delete(self, paths, drives, clear_after=False):
         # Worker thread (see _do_copy).
         cancel = self._cur_cancel()
         self._clear_all_drive_statuses()
+        failed_paths = set()
         for drive_idx, drive_root in drives:
             check_cancel(cancel)
             panel = self.drive_panels[drive_idx]
@@ -4001,12 +4028,16 @@ class ControlPanel(tk.Toplevel):
                     raise
                 except Exception as e:
                     self._ui(self.log.log, f"✘ Delete error {name}: {e}", "err")
+                    failed_paths.add(src)
                 now = time.time()
                 if now - last_refresh > 0.75:
                     panel.refresh_async()
                     last_refresh = now
             self._ui(panel.set_status, "✔ Done", GREEN)
             panel.refresh_async()
+        if clear_after:
+            self._ui(self._queue_discard,
+                     [p for p in paths if p and p not in failed_paths])
 
     def _sync_all(self):
         src = self.source_tree.root_path
